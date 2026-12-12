@@ -50,7 +50,7 @@ func (g *grantFlags) bind(cmd *cobra.Command) {
 	f.StringVar(&g.username, "username", "", "send it as basic auth with this username, with --egress-host")
 	f.StringSliceVar(&g.registries, "registry", nil, "pull service and base images from this registry with it (repeat)")
 	f.StringVar(&g.registryUser, "registry-username", "", "the username for --registry")
-	f.StringSliceVar(&g.repositories, "repository", nil, "only builds of this repository may use it (repeat; default: all)")
+	f.StringSliceVar(&g.repositories, "repository", nil, "only builds and agents of this repository may use it (repeat; default: all). On a model credential: its task agents may use it too, whatever their harness; at least one, never all")
 	f.BoolVar(&g.anyRef, "any-ref", false, "egress and registry use in builds of any branch or task, not only the default branch")
 }
 
@@ -144,6 +144,7 @@ Grant flags replace the secret's grant; without any, it keeps the one it has.
 
 Needs the setup scope: bree auth login --setup`,
 		Example: `  bree secrets set anthropic
+  bree secrets set openai --repository acme/api
   bree secrets set linear --egress-host api.linear.app --for agents --header Authorization
   bree secrets set npm-token --egress-host registry.npmjs.org --for builds --header Authorization --prefix "Bearer "
   bree secrets set seed-key --mount --repository acme/api
@@ -179,7 +180,9 @@ Needs the setup scope: bree auth login --setup`,
 		Use:   "grant <name>",
 		Short: "Change what may use a secret, keeping its value (owners only)",
 		Example: `  bree secrets grant npm-token --egress-host registry.npmjs.org --for builds,agents --header Authorization --prefix "Bearer " --any-ref
-  bree secrets grant seed-key --none`,
+  bree secrets grant seed-key --none
+  bree secrets grant openai --repository acme/api --repository acme/web
+  bree secrets grant openai --none`,
 		Args: usageArgs(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !gg.given(cmd) {
@@ -336,14 +339,22 @@ func (a *App) readSecretBytes(file, prompt string) ([]byte, error) {
 
 func usedBy(s secret) string {
 	if s.Model != nil {
-		return s.Model.Harness + " agents (" + kindLabel(s.Kind) + ")"
+		out := s.Model.Harness + " agents (" + kindLabel(s.Kind) + ")"
+		if r := joinAny(s.Grant["repositories"]); r != "" {
+			out += "; task agents in " + r
+		}
+		return out
 	}
 	return grantSummary(s.Grant)
 }
 
 func detail(s secret) string {
 	if s.Model != nil {
-		return "  the model credential of " + s.Model.Harness + " agents, sent to its API at egress (" + kindLabel(s.Kind) + ")"
+		out := "  the model credential of " + s.Model.Harness + " agents, sent to its API at egress (" + kindLabel(s.Kind) + ")"
+		if r := joinAny(s.Grant["repositories"]); r != "" {
+			out += "\n  also for task agents in " + r + ", whatever their harness"
+		}
+		return out
 	}
 	return grantDetail(s.Grant)
 }

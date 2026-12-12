@@ -116,6 +116,8 @@ func (f *fakeCore) handler(t *testing.T) http.Handler {
 					return
 				}
 				reply(200, map[string]any{"secret": map[string]any{"name": "anthropic", "kind": "anthropic_oauth_token", "version": 1, "model": map[string]string{"harness": "claude-code"}}, "result": "set"})
+			case "/api/v0/secrets/openai":
+				reply(200, map[string]any{"secret": map[string]any{"name": "openai", "kind": "openai_api_key", "version": 1, "grant": body["grant"], "model": map[string]string{"harness": "codex"}}, "result": "granted"})
 			case "/api/v0/slack/app":
 				if body["configuration_token"] != "xoxe.xoxp-1-secret" {
 					reply(422, map[string]string{"error": "invalid", "message": "bad token"})
@@ -400,6 +402,39 @@ func TestModelCredentialsComeFromStdinAndNeverEcho(t *testing.T) {
 	}
 	if r := runWithStdin(t, "", "secrets", "set", "anthropic"); r.code != clierr.ExitUsage {
 		t.Fatalf("empty stdin: exit %d", r.code)
+	}
+}
+
+func TestModelCredentialsTakeRepositoriesAsTheirGrant(t *testing.T) {
+	f := &fakeCore{orgs: []map[string]string{{"slug": "acme"}}}
+	srv := setup(t, f)
+	run(t, "auth", "login", "--server", srv.URL)
+
+	r := run(t, "secrets", "grant", "openai", "--repository", "acme/api", "--repository", "acme/web")
+	if r.code != 0 {
+		t.Fatalf("exit %d: %s", r.code, r.err)
+	}
+	grant, _ := json.Marshal(f.bodies["PUT /api/v0/secrets/openai"]["grant"])
+	if string(grant) != `{"repositories":["acme/api","acme/web"]}` {
+		t.Errorf("grant: %s", grant)
+	}
+	if _, ok := f.bodies["PUT /api/v0/secrets/openai"]["value_base64"]; ok {
+		t.Error("a grant alone sent a value")
+	}
+
+	s := secret{Name: "openai", Kind: "openai_api_key", Grant: map[string]any{"repositories": []any{"acme/api", "acme/web"}}}
+	s.Model = &struct {
+		Harness string `json:"harness"`
+	}{Harness: "codex"}
+	if got := usedBy(s); !strings.Contains(got, "codex agents") || !strings.Contains(got, "task agents in acme/api, acme/web") {
+		t.Errorf("used by: %s", got)
+	}
+	if got := detail(s); !strings.Contains(got, "also for task agents in acme/api, acme/web, whatever their harness") {
+		t.Errorf("detail: %s", got)
+	}
+	s.Grant = nil
+	if got := usedBy(s); strings.Contains(got, "task agents") {
+		t.Errorf("an ungranted credential: %s", got)
 	}
 }
 
